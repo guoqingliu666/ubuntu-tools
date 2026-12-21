@@ -151,6 +151,11 @@ def verify(path, arch, version=None, expected=None):
     return found
 
 
+def progress(message):
+    """Optional status target used by the graphical installer."""
+    pass
+
+
 def download(url, dest, hosts):
     with request(url, hosts) as response, dest.open("wb") as output:
         total = 0
@@ -159,12 +164,16 @@ def download(url, dest, hosts):
             if total > LIMIT:
                 raise Error("安装包超过 400 MiB，已中止。")
             output.write(block)
+            size = response.headers.get("Content-Length", "")
+            suffix = f" / {int(size) / 1048576:.0f} MB" if size.isdecimal() else ""
+            progress(f"已下载 {total / 1048576:.0f}{suffix or ' MB'}")
         length = response.headers.get("Content-Length")
         if length and total != int(length):
             raise Error("下载不完整。")
 
 
 def fetch(dest, arch, version, url, official_only=False, expected=None):
+    progress("正在从搜狗官网下载输入法…")
     print("从搜狗官网下载", url, flush=True)
     try:
         download(url, dest, OFFICIAL)
@@ -172,20 +181,49 @@ def fetch(dest, arch, version, url, official_only=False, expected=None):
         if official_only or (version, arch) != ("4.2.1.145", "amd64"):
             raise Error(f"官网下载失败 {exc}。可用 --deb 指定本地包。") from exc
         print(f"官网连接失败 {exc}，尝试已固定摘要的备用副本", MIRROR, flush=True)
+        progress("官网下载暂时不可用，正在尝试校验过的备用副本…")
         download(MIRROR, dest, MIRRORS)
+    progress("正在核对安装包和文件完整性…")
     return verify(dest, arch, version, expected)
 
 
-def apt_install(deb):
-    # Use the same removal guard for both simulation and the real transaction.
-    run("sudo", "apt-get", "update", live=True, timeout=None)
-    options = ["apt-get", "--no-remove", "install", *DEPS]
+def apt_options(deb):
+    options = ["--no-remove", "install", *DEPS]
     if run("apt-cache", "show", "fcitx-frontend-qt6", check=False).returncode == 0:
         options.append("fcitx-frontend-qt6")
     if deb:
         options.append(str(deb.resolve()))
-    run(*options, "--simulate", live=True, timeout=None)
-    run("sudo", *options, "-y", live=True, timeout=None)
+    return options
+
+
+def graphical_apt(*options):
+    # Only apt-get receives elevated privileges. Never collect credentials in Python.
+    result = run("/usr/bin/pkexec", "--disable-internal-agent", "/usr/bin/apt-get",
+                 *options, timeout=None, check=False)
+    if result.returncode in (126, 127):
+        raise Error("系统未授权安装。请重试，并在 Ubuntu 弹窗中确认管理员密码。")
+    if result.returncode:
+        raise Error("系统安装未完成。请关闭应用中心，检查网络后重试。\n"
+                    + (result.stderr or result.stdout)[-1400:])
+
+
+def apt_install(deb, graphical=False):
+    if graphical:
+        progress("正在检查系统需要安装的软件…")
+        options = apt_options(deb)
+        # Avoid a second password prompt when the system package index is usable.
+        if run("apt-get", *options, "--simulate", check=False, timeout=120).returncode:
+            progress("需要更新软件列表，请在系统弹窗中授权…")
+            graphical_apt("update")
+            options = apt_options(deb)
+            run("apt-get", *options, "--simulate", timeout=120)
+        progress("请在系统弹窗中授权，然后等待安装完成…")
+        graphical_apt(*options, "-y")
+        return
+    run("sudo", "apt-get", "update", live=True, timeout=None)
+    options = apt_options(deb)
+    run("apt-get", *options, "--simulate", live=True, timeout=None)
+    run("sudo", "apt-get", *options, "-y", live=True, timeout=None)
 
 
 def prepare(args, arch):
@@ -198,6 +236,7 @@ def prepare(args, arch):
             shutil.copyfile(args.deb, path)
             version = verify(path, arch, expected=args.sha256)
         else:
+            progress("正在向搜狗官网查询最新版本…")
             version, url = latest(arch)
             print(f"官网版本 {version}，架构 {arch}，本机版本 {current or '未安装'}")
             if args.command == "check":
@@ -220,7 +259,7 @@ def prepare(args, arch):
             print("保留当前较新的搜狗版本。")
         upgrade = not current or newer(version, current)
         if upgrade or any(not installed(dep) for dep in DEPS):
-            apt_install(path if upgrade else None)
+            apt_install(path if upgrade else None, graphical=getattr(args, "graphical", False))
         if not installed() or newer(version, installed()):
             raise Error("APT 未安装预期版本，请检查上方输出。")
 
@@ -428,6 +467,7 @@ def health():
 
 
 def wait_for_service():
+    progress("正在检查搜狗拼音和自动恢复服务…")
     for _ in range(24):
         time.sleep(0.5)
         if health():
@@ -452,6 +492,7 @@ def configure(force=False):
         ctl("restart", UNIT)
         wait_for_service()
         return
+    progress("正在备份原来的输入法设置…")
     folder = snapshot(files, state)
     try:
         if active:
@@ -464,6 +505,7 @@ def configure(force=False):
                 time.sleep(0.1)
             if has_fcitx():
                 raise Error("旧 Fcitx 未退出，无法接管。")
+        progress("正在设置中文输入和登录自动启动…")
         apply_files(files)
         reload_units()
         ctl("enable", UNIT)
@@ -498,7 +540,12 @@ def desktop(allow_wayland):
         raise Error("用户服务的 DISPLAY 与终端不一致，请在本机桌面重新登录。")
 
 
-def main():
+def last_backup():
+    files = [f for f in STATE.glob("*/state.json") if not (f.parent / "restored").exists()]
+    return max(files, key=lambda f: f.stat().st_mtime_ns).parent if files else None
+
+
+def main(argv=None, *, graphical=False, confirmed_backup=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", nargs="?", default="install",
                      choices=["install", "check", "download", "repair", "status", "restore"],
@@ -508,7 +555,8 @@ def main():
     cli.add_argument("--official-only", action="store_true", help="禁用备用下载")
     cli.add_argument("--allow-wayland", action="store_true", help="尝试 XWayland 兼容模式")
     cli.add_argument("--dry-run", action="store_true", help="只做预检，不安装或修改配置")
-    args = cli.parse_args()
+    args = cli.parse_args(argv)
+    args.graphical = graphical
     if args.deb and args.official_only:
         cli.error("--deb 与 --official-only 不能同时使用")
     if args.deb and args.command != "install":
@@ -546,13 +594,14 @@ def main():
     with (STATE / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "restore":
-            backups = [f.parent for f in STATE.glob("*/state.json")
-                       if not (f.parent / "restored").exists()]
-            if not backups:
+            folder = last_backup()
+            if not folder:
                 raise Error("没有尚未还原的备份。")
-            folder = max(backups, key=lambda f: (f / "state.json").stat().st_mtime_ns)
             print("准备还原", folder)
-            if input("将覆盖本次调整后对相关配置的修改，输入 RESTORE 继续：") != "RESTORE":
+            if graphical:
+                if confirmed_backup != folder:
+                    raise Error("备份已改变，请重新确认还原。")
+            elif input("将覆盖本次调整后对相关配置的修改，输入 RESTORE 继续：") != "RESTORE":
                 raise Error("已取消还原。")
             restore(folder)
         else:

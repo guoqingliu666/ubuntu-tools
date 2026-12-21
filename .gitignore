@@ -3,3 +3,5 @@ __pycache__/
 *.deb
 .coverage
 .venv/
+
+!dist/ubuntu-tools-sogou.deb

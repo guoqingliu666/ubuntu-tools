@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=搜狗拼音助手
+Name[en]=Sogou Pinyin Assistant
+GenericName=搜狗输入法安装与修复
+Comment=一键安装、更新或修复 Ubuntu 上的搜狗拼音
+Exec=/usr/bin/python3 -E -s /usr/share/ubuntu-tools-sogou/assistant.py
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;
+Keywords=Sogou;Pinyin;Input;Ubuntu;搜狗;拼音;输入法;

@@ -1,0 +1,12 @@
+Package: ubuntu-tools-sogou
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Ubuntu Tools contributors <guoqingliu666@users.noreply.github.com>
+Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, pkexec | policykit-1, apt, procps, systemd, dbus, ca-certificates, fonts-noto-cjk | fonts-wqy-zenhei | fonts-wqy-microhei
+Homepage: https://github.com/guoqingliu666/ubuntu-tools
+Description: Graphical Sogou Pinyin installer for Ubuntu
+ 搜狗拼音助手提供一键安装、更新、修复、测试和还原设置。
+ 安装助手后，在应用菜单中搜索 Sogou 打开。需要联网下载搜狗拼音。
+ This independent helper does not bundle the Sogou binary.
